@@ -1,0 +1,85 @@
+services:
+  # ── PostgreSQL ─────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: sourcesync
+      POSTGRES_USER: sourcesync
+      POSTGRES_PASSWORD: changeme
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sourcesync"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis ──────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ── SourceSync API ─────────────────────────────────────────────
+  sourcesync-api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+      # Frontend redirect URL after GitHub App installation
+      FRONTEND_REDIRECT_URL: ${FRONTEND_REDIRECT_URL:-https://sourcenode.dev/sourcesync/}
+    volumes:
+      # Mount host keys/ directory so GITHUB_APP_PRIVATE_KEY_PATH works
+      # inside the container. Place your .pem file at ./keys/private-key.pem
+      # and set GITHUB_APP_PRIVATE_KEY_PATH=/app/keys/private-key.pem in .env
+      - ./keys:/app/keys
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      uvicorn app.main:app
+      --host 0.0.0.0
+      --port 8000
+      --reload
+
+  # ── SourceSync Celery Worker ───────────────────────────────────
+  sourcesync-worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+      FRONTEND_REDIRECT_URL: ${FRONTEND_REDIRECT_URL:-https://sourcenode.dev/sourcesync/}
+    volumes:
+      - ./keys:/app/keys:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      celery -A app.workers.celery_app worker
+      --loglevel=info
+      --queues=sourcesync_events,sourcesync_polling
+      --concurrency=4
+
+volumes:
+  pgdata:
