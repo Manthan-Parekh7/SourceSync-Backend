@@ -123,9 +123,11 @@ celery -A app.workers.celery_app:celery_app worker --loglevel=info --queues=sour
 | GET    | `/github/install`       | Returns install URL with `state=orgId` (JSON helper/testing)     |
 | GET    | `/github/callback`      | Binds installation_id to org/user_id, then redirects to frontend |
 | GET    | `/github/installations` | List saved installations for the authenticated org               |
-| GET    | `/github/repos`         | List repositories visible to an installation (auth + ownership)  |
-| POST   | `/github/repos/connect` | Track a repo via the installation token (auth + ownership)       |
+| GET    | `/github/repos`         | List repositories visible to an installation (auth)              |
+| POST   | `/github/repos/connect` | Track a repo via the installation token (OWNER required)         |
 | POST   | `/session`              | Validate auth token and return session context                   |
+
+> GitHub App install endpoints require the caller’s auth token role to be `OWNER` (case-insensitive).
 
 Auth for GitHub App endpoints: send the `authToken` cookie (browser) or `X-Auth-Token` header containing a JWT with `orgId`, `userId`, and `role`.
 

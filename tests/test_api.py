@@ -13,10 +13,10 @@ from sqlalchemy.orm import Session
 from app.models.github_installation import GitHubInstallation
 
 
-def _make_auth_cookie(org_id: str = "user-1", user_id: str = "uid-1") -> dict:
-    """Build an authToken cookie containing a JWT with orgId and userId."""
+def _make_auth_cookie(org_id: str = "user-1", user_id: str = "uid-1", role: str = "MEMBER") -> dict:
+    """Build an authToken cookie containing a JWT with orgId/userId/role."""
     token = pyjwt.encode(
-        {"orgId": org_id, "userId": user_id, "role": "MEMBER"},
+        {"orgId": org_id, "userId": user_id, "role": role},
         "test-secret",
         algorithm="HS256",
     )
@@ -57,6 +57,12 @@ class TestRepoRoutes:
         response = client.get(f"/repos/{uuid.uuid4()}", cookies=_make_auth_cookie())
         assert response.status_code == 404
 
+    def test_delete_repository_requires_owner(self, client: TestClient) -> None:
+        import uuid
+
+        response = client.delete(f"/repos/{uuid.uuid4()}", cookies=_make_auth_cookie(role="MEMBER"))
+        assert response.status_code == 403
+
 
 class TestActivityRoutes:
 
@@ -75,7 +81,7 @@ class TestGitHubAppRoutes:
         mock_instance.get_install_url.return_value = "https://github.com/apps/sourcesync/installations/new"
         mock_cls.return_value = mock_instance
 
-        response = client.get("/github/install", cookies=_make_auth_cookie())
+        response = client.get("/github/install", cookies=_make_auth_cookie(role="OWNER"))
         assert response.status_code == 200
         install_url = response.json()["install_url"]
         assert "install_url" in response.json()
@@ -93,7 +99,7 @@ class TestGitHubAppRoutes:
 
         callback = client.get(
             "/github/callback?installation_id=12345&redirect=false",
-            cookies=_make_auth_cookie(),
+            cookies=_make_auth_cookie(role="OWNER"),
         )
         assert callback.status_code == 200
         assert callback.json()["installation_id"] == 12345
@@ -124,14 +130,35 @@ class TestGitHubAppRoutes:
 
         client.get(
             "/github/callback?installation_id=456&redirect=false",
-            cookies=_make_auth_cookie(),
+            cookies=_make_auth_cookie(role="OWNER"),
         )
         response = client.get(
             "/github/repos?installation_id=456",
-            cookies=_make_auth_cookie(),
+            cookies=_make_auth_cookie(role="OWNER"),
         )
         assert response.status_code == 200
         assert response.json()["items"][0]["private"] is True
+
+    @patch("app.api.routes.github_auth_routes.GitHubAppClient")
+    def test_list_installation_repositories_requires_owner(
+        self, mock_cls: MagicMock, client: TestClient
+    ) -> None:
+        mock_instance = MagicMock()
+        mock_instance.get_installation = AsyncMock(
+            return_value={"account": {"login": "acme-org"}}
+        )
+        mock_instance.list_installation_repositories = AsyncMock(return_value=[])
+        mock_cls.return_value = mock_instance
+
+        client.get(
+            "/github/callback?installation_id=999&redirect=false",
+            cookies=_make_auth_cookie(role="OWNER"),
+        )
+        response = client.get(
+            "/github/repos?installation_id=999",
+            cookies=_make_auth_cookie(role="MEMBER"),
+        )
+        assert response.status_code == 403
 
     @patch("app.api.routes.github_auth_routes.GitHubAppClient")
     def test_post_install_redirects_to_github(
@@ -143,7 +170,7 @@ class TestGitHubAppRoutes:
 
         response = client.post(
             "/github/install",
-            cookies=_make_auth_cookie(),
+            cookies=_make_auth_cookie(role="OWNER"),
             allow_redirects=False,
         )
 
@@ -151,6 +178,23 @@ class TestGitHubAppRoutes:
         location = response.headers["location"]
         assert location.startswith("https://github.com/apps/sourcesync/installations/new")
         assert "state=user-1" in location
+
+    @patch("app.api.routes.github_auth_routes.GitHubAppClient")
+    def test_post_install_denied_for_non_owner(
+        self, mock_cls: MagicMock, client: TestClient
+    ) -> None:
+        mock_instance = MagicMock()
+        mock_instance.get_install_url.return_value = "https://github.com/apps/sourcesync/installations/new"
+        mock_cls.return_value = mock_instance
+
+        response = client.post(
+            "/github/install",
+            cookies=_make_auth_cookie(role="MEMBER"),
+            allow_redirects=False,
+        )
+
+        assert response.status_code == 403
+        assert "owner" in response.json()["detail"].lower()
 
 
 class TestWebhookRoutes:

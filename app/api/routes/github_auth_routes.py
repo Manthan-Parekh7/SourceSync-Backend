@@ -22,9 +22,11 @@ from app.schemas.repository_schema import RepositoryResponse
 from app.services.installation_service import InstallationService
 from app.services.repo_service import RepoService, RepoServiceError
 from app.core.config import get_settings
+from app.core.logging import get_logger
 
 router = APIRouter(prefix="/github", tags=["GitHub App"])
 settings = get_settings()
+logger = get_logger(__name__)
 
 
 def _append_query(url: str, params: dict[str, str | None]) -> str:
@@ -48,6 +50,18 @@ def _get_github_app_client() -> GitHubAppClient:
     return GitHubAppClient()
 
 
+def _owner_context(
+    request: Request,
+    x_auth_token: str | None = Header(
+        default=None,
+        alias="X-Auth-Token",
+        description="Paste your authToken JWT here for manual testing (Swagger UI / Postman). "
+                    "In production the frontend sends it via the authToken cookie instead.",
+    ),
+) -> dict:
+    return _extract_user_context(request=request, x_auth_token=x_auth_token, require_owner=True)
+
+
 # ── Auth helper ──────────────────────────────────────────────────────────────
 
 
@@ -59,6 +73,8 @@ def _extract_user_context(
         description="Paste your authToken JWT here for manual testing (Swagger UI / Postman). "
                     "In production the frontend sends it via the authToken cookie instead.",
     ),
+    *,
+    require_owner: bool = False,
 ) -> dict:
     """Extract orgId and userId from the authToken JWT.
 
@@ -109,10 +125,24 @@ def _extract_user_context(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token: missing userId",
         )
-    if payload.get("role") == "BENCHED":
+    role_value = str(payload.get("role", "")).strip().lower()
+
+    if role_value == "benched":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied: account is benched",
+        )
+
+    if require_owner and role_value != "owner":
+        logger.warning(
+            "install_owner_required",
+            role=role_value,
+            org_id=org_id,
+            user_id=user_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only org owners can install the GitHub App",
         )
 
     return {"org_id": str(org_id), "user_id": str(user_id)}
@@ -153,7 +183,7 @@ def _extract_callback_context(
     summary="Get GitHub App installation URL (carries state=org_id)",
 )
 async def github_install_url(
-    ctx: dict = Depends(_extract_user_context),
+    ctx: dict = Depends(_owner_context),
     app_client: GitHubAppClient = Depends(_get_github_app_client),
 ) -> GitHubInstallUrlResponse:
     """Return the install URL with the org_id embedded as OAuth state.
@@ -176,7 +206,7 @@ async def github_install_url(
     response_class=RedirectResponse,
 )
 async def github_install_redirect(
-    ctx: dict = Depends(_extract_user_context),
+    ctx: dict = Depends(_owner_context),
     app_client: GitHubAppClient = Depends(_get_github_app_client),
 ) -> RedirectResponse:
     """Start the install flow and redirect the browser to GitHub.
@@ -249,7 +279,7 @@ async def list_github_installations(
 @router.get("/repos", response_model=GitHubInstallationRepoListResponse)
 async def list_installation_repositories(
     installation_id: int = Query(..., gt=0),
-    ctx: dict = Depends(_extract_user_context),
+    ctx: dict = Depends(_owner_context),
     app_client: GitHubAppClient = Depends(_get_github_app_client),
     installation_service: InstallationService = Depends(_get_installation_service),
 ) -> GitHubInstallationRepoListResponse:
@@ -291,7 +321,7 @@ async def list_installation_repositories(
 )
 async def connect_private_repository(
     body: GitHubConnectPrivateRepoRequest,
-    ctx: dict = Depends(_extract_user_context),
+    ctx: dict = Depends(_owner_context),
     app_client: GitHubAppClient = Depends(_get_github_app_client),
     installation_service: InstallationService = Depends(_get_installation_service),
     repo_service: RepoService = Depends(_get_repo_service),

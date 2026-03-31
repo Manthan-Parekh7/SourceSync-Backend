@@ -4,6 +4,7 @@ import time
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from app.core.logging import get_logger
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -11,6 +12,7 @@ from app.schemas.repository_schema import RepositoryListResponse, RepositoryResp
 from app.services.repo_service import RepoService, RepoServiceError
 
 router = APIRouter(prefix="/repos", tags=["Repositories"])
+logger = get_logger(__name__)
 
 
 def _get_repo_service(db: Session = Depends(get_db)) -> RepoService:
@@ -61,13 +63,33 @@ def _extract_user_context(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token: missing orgId/userId",
         )
-    if payload.get("role") == "BENCHED":
+    role_value = str(payload.get("role", "")).strip().lower()
+
+    if role_value == "benched":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied: account is benched",
         )
 
-    return {"org_id": str(org_id), "user_id": str(user_id)}
+    return {"org_id": str(org_id), "user_id": str(user_id), "role": role_value}
+
+
+def _owner_context(
+    request: Request,
+    x_auth_token: str | None = Header(
+        default=None,
+        alias="X-Auth-Token",
+        description="Paste your authToken JWT here for manual testing (Swagger UI / Postman).",
+    ),
+) -> dict:
+    ctx = _extract_user_context(request=request, x_auth_token=x_auth_token)
+    if ctx["role"] != "owner":
+        logger.warning("repo_owner_required", org_id=ctx["org_id"], user_id=ctx["user_id"], role=ctx["role"])
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only org owners can manage repositories",
+        )
+    return ctx
 
 
 @router.get(
@@ -115,7 +137,7 @@ async def get_repository(
 )
 async def disconnect_repository(
     repo_id: uuid.UUID,
-    ctx: dict = Depends(_extract_user_context),
+    ctx: dict = Depends(_owner_context),
     service: RepoService = Depends(_get_repo_service),
 ) -> None:
     deleted = await service.disconnect_repository(repo_id=repo_id, user_id=ctx["org_id"])
