@@ -117,20 +117,22 @@ celery -A app.workers.celery_app:celery_app worker --loglevel=info --queues=sour
 | POST   | `/webhooks/github` | Receive GitHub webhooks |
 
 ### GitHub App
-| Method | Path                    | Description                                                       |
-| ------ | ----------------------- | ----------------------------------------------------------------- |
-| GET    | `/github/install`       | Returns install URL with `state=orgId` (requires auth cookie/JWT) |
-| GET    | `/github/callback`      | Binds installation_id to the org/user_id from `state`             |
-| GET    | `/github/installations` | List saved installations for the authenticated org                |
-| GET    | `/github/repos`         | List repositories visible to an installation (auth + ownership)   |
-| POST   | `/github/repos/connect` | Track a repo via the installation token (auth + ownership)        |
+| Method | Path                    | Description                                                      |
+| ------ | ----------------------- | ---------------------------------------------------------------- |
+| POST   | `/github/install`       | Redirects to GitHub App install URL with `state=orgId`           |
+| GET    | `/github/install`       | Returns install URL with `state=orgId` (JSON helper/testing)     |
+| GET    | `/github/callback`      | Binds installation_id to org/user_id, then redirects to frontend |
+| GET    | `/github/installations` | List saved installations for the authenticated org               |
+| GET    | `/github/repos`         | List repositories visible to an installation (auth + ownership)  |
+| POST   | `/github/repos/connect` | Track a repo via the installation token (auth + ownership)       |
+| POST   | `/session`              | Validate auth token and return session context                   |
 
 Auth for GitHub App endpoints: send the `authToken` cookie (browser) or `X-Auth-Token` header containing a JWT with `orgId`, `userId`, and `role`.
 
 Canonical flow:
-1) Call **GET /github/install** with auth → follow the returned URL to GitHub.  
+1) Frontend triggers **POST /github/install** with auth → API redirects user to GitHub install page (state=orgId).  
 2) GitHub App settings: **Callback URL** → `https://<public-host>/github/callback`; **Webhook URL** → `https://<public-host>/webhooks/github`.  
-3) GitHub redirects to `/github/callback?installation_id=<id>&state=<orgId>` → the API upserts the row with the correct `user_id`.  
+3) GitHub redirects to `/github/callback?installation_id=<id>&state=<orgId>` → API upserts the row and redirects to `FRONTEND_REDIRECT_URL` with `installation_id` (+ `account_login`).  
 4) Verify with **GET /github/installations** (auth).  
 5) List repos via **GET /github/repos?installation_id=<id>`** (auth).  
 6) Track a repo via **POST /github/repos/connect** with `{installation_id, owner, repo_name}` (auth).

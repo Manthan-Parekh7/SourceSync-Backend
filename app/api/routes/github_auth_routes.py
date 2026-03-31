@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import time
 import jwt as pyjwt
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse, urlunparse, parse_qsl
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -20,8 +21,19 @@ from app.schemas.github_app_schema import (
 from app.schemas.repository_schema import RepositoryResponse
 from app.services.installation_service import InstallationService
 from app.services.repo_service import RepoService, RepoServiceError
+from app.core.config import get_settings
 
 router = APIRouter(prefix="/github", tags=["GitHub App"])
+settings = get_settings()
+
+
+def _append_query(url: str, params: dict[str, str | None]) -> str:
+    """Append query parameters to a URL, preserving any existing query string."""
+    parsed = urlparse(url)
+    query = dict(parse_qsl(parsed.query))
+    query.update({k: v for k, v in params.items() if v is not None})
+    new_query = urlencode(query)
+    return urlunparse(parsed._replace(query=new_query))
 
 
 def _get_installation_service(db: Session = Depends(get_db)) -> InstallationService:
@@ -157,13 +169,38 @@ async def github_install_url(
     return GitHubInstallUrlResponse(install_url=f"{base_install_url}?{params}")
 
 
-@router.get("/callback", response_model=GitHubInstallationCallbackResponse)
+@router.post(
+    "/install",
+    status_code=status.HTTP_303_SEE_OTHER,
+    summary="Initiate GitHub App installation (redirects to GitHub)",
+    response_class=RedirectResponse,
+)
+async def github_install_redirect(
+    ctx: dict = Depends(_extract_user_context),
+    app_client: GitHubAppClient = Depends(_get_github_app_client),
+) -> RedirectResponse:
+    """Start the install flow and redirect the browser to GitHub.
+
+    Returns a 303 redirect to the GitHub install URL with state=org_id.
+    """
+    try:
+        base_install_url = app_client.get_install_url()
+    except GitHubAppError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    params = urlencode({"state": ctx["org_id"]})
+    install_url = f"{base_install_url}?{params}"
+    return RedirectResponse(url=install_url, status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.get("/callback", response_model=None)
 async def github_install_callback(
     installation_id: int = Query(..., gt=0),
+    redirect: bool = Query(default=True, description="Redirect to frontend after binding installation"),
     ctx: dict = Depends(_extract_callback_context),
     app_client: GitHubAppClient = Depends(_get_github_app_client),
     installation_service: InstallationService = Depends(_get_installation_service),
-) -> GitHubInstallationCallbackResponse:
+):
     try:
         installation = await app_client.get_installation(installation_id)
     except GitHubAppError as exc:
@@ -175,6 +212,18 @@ async def github_install_callback(
         installation_id=installation_id,
         account_login=account_login,
     )
+
+    redirect_url = _append_query(
+        settings.frontend_redirect_url,
+        {
+            "installation_id": str(row.installation_id),
+            "account_login": row.account_login,
+        },
+    )
+
+    if redirect:
+        return RedirectResponse(url=redirect_url, status_code=status.HTTP_303_SEE_OTHER)
+
     return GitHubInstallationCallbackResponse(
         installation_id=row.installation_id,
         account_login=row.account_login,

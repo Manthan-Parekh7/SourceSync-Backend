@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import activity_routes, github_auth_routes, repo_routes, webhook_routes
+from app.api.routes import activity_routes, github_auth_routes, repo_routes, webhook_routes, session_routes
 from app.core.config import get_settings
 from app.core.logging import setup_logging, get_logger
 from app.db.base import Base
@@ -73,6 +73,7 @@ def create_app() -> FastAPI:
     # ── Routes ──────────────────────────────────────────────────
     # GitHub App API routes
     app.include_router(github_auth_routes.router)
+    app.include_router(session_routes.router)
     app.include_router(repo_routes.router)
     app.include_router(webhook_routes.router)
     app.include_router(activity_routes.router)

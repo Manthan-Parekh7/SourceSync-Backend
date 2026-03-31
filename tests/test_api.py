@@ -32,6 +32,16 @@ class TestHealthEndpoint:
         assert data["status"] == "ok"
 
 
+class TestSessionEndpoint:
+
+    def test_session_returns_context(self, client: TestClient) -> None:
+        response = client.post("/session", cookies=_make_auth_cookie())
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == "ok"
+        assert data["org_id"] == "user-1"
+
+
 class TestRepoRoutes:
 
     def test_list_repositories_empty(self, client: TestClient) -> None:
@@ -82,7 +92,7 @@ class TestGitHubAppRoutes:
         mock_cls.return_value = mock_instance
 
         callback = client.get(
-            "/github/callback?installation_id=12345",
+            "/github/callback?installation_id=12345&redirect=false",
             cookies=_make_auth_cookie(),
         )
         assert callback.status_code == 200
@@ -113,7 +123,7 @@ class TestGitHubAppRoutes:
         mock_cls.return_value = mock_instance
 
         client.get(
-            "/github/callback?installation_id=456",
+            "/github/callback?installation_id=456&redirect=false",
             cookies=_make_auth_cookie(),
         )
         response = client.get(
@@ -122,6 +132,25 @@ class TestGitHubAppRoutes:
         )
         assert response.status_code == 200
         assert response.json()["items"][0]["private"] is True
+
+    @patch("app.api.routes.github_auth_routes.GitHubAppClient")
+    def test_post_install_redirects_to_github(
+        self, mock_cls: MagicMock, client: TestClient
+    ) -> None:
+        mock_instance = MagicMock()
+        mock_instance.get_install_url.return_value = "https://github.com/apps/sourcesync/installations/new"
+        mock_cls.return_value = mock_instance
+
+        response = client.post(
+            "/github/install",
+            cookies=_make_auth_cookie(),
+            allow_redirects=False,
+        )
+
+        assert response.status_code == 303
+        location = response.headers["location"]
+        assert location.startswith("https://github.com/apps/sourcesync/installations/new")
+        assert "state=user-1" in location
 
 
 class TestWebhookRoutes:
