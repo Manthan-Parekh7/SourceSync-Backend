@@ -254,4 +254,4 @@ sourcesync/
 
 Internal — SourceNode Platform
 
-https://github.com/settings/apps/sourcesync-github-app
+https://github.com/settings/apps/sourcenode-github-app
